@@ -49,7 +49,6 @@ _SERVER_SIDE_PART_ATTRS = (
     "executable_code",
     "code_execution_result",
 )
-_MIXED_TOOL_MODEL_PREFIXES = ("gemini-3-", "gemini-3.", "gemini-4")
 
 _GEMINI_MODEL_ID_RE = re.compile(r"(?<![a-z0-9])gemini-\d.*")
 # Default-deny allow-list of thinking-capable Gemini 2.5 families (pro, flash,
@@ -320,8 +319,8 @@ class ProviderGoogleGenAI(Provider):
         if has_func_decl:
             # Built-in tools + function calling on Gemini 3/4 require server-side
             # tool invocations and VALIDATED (or ANY) mode instead of AUTO.
-            combines_tools = has_builtin_tool and model_name.startswith(
-                _MIXED_TOOL_MODEL_PREFIXES
+            combines_tools = has_builtin_tool and (
+                is_gemini_4 or model_name.startswith(("gemini-3-", "gemini-3."))
             )
             if tool_choice == "required":
                 mode = types.FunctionCallingConfigMode.ANY
@@ -534,25 +533,13 @@ class ProviderGoogleGenAI(Provider):
             else:
                 contents.append(content_cls(parts=part))
 
-        model = _normalize_gemini_model_name(
-            payloads.get("model") or getattr(self, "model_name", "")
-        )
+        model = _normalize_gemini_model_name(payloads.get("model", ""))
         version = re.match(r"gemini-(\d+)(?:[.-]|$)", model)
         native_tool_images = version is not None and int(version[1]) >= 3
         # Parallel calls to the same tool may lack distinct call IDs. The runner
         # records the producing response's position when it reads each image.
         tool_responses: dict[int, types.FunctionResponse] = {}
         gemini_contents: list[types.Content] = []
-        provider_config = getattr(self, "provider_config", None) or {}
-        # Keep the existing history workaround where mixed tool replay is unsupported.
-        skip_function_history = (
-            provider_config.get("gm_native_coderunner", False)
-            or provider_config.get("gm_native_search", False)
-        ) and (
-            not model.startswith(_MIXED_TOOL_MODEL_PREFIXES)
-            or "include_server_side_tool_invocations"
-            not in types.ToolConfig.model_fields
-        )
         tool_call_names: dict[str, str] = {}
         messages = payloads["messages"]
         for message_index, message in enumerate(messages):
@@ -608,46 +595,44 @@ class ProviderGoogleGenAI(Provider):
             elif role == "assistant":
                 parts = []
                 tool_parts: list[types.Part] = []
-                tool_calls = message.get("tool_calls") or []
-                if not skip_function_history:
-                    for tool in tool_calls:
-                        extra_content = tool.get("extra_content") or {}
-                        google_extra = extra_content.get("google") or {}
-                        function_name = tool["function"]["name"]
-                        tool_id = tool.get("id")
-                        if tool_id:
-                            tool_call_names[tool_id] = function_name
-                        # Replay server-side tool parts unchanged (with their thought signatures).
-                        for server_side_part in google_extra.get("server_parts") or []:
-                            try:
-                                tool_parts.append(
-                                    types.Part.model_validate(server_side_part)
-                                )
-                            except Exception as e:
-                                logger.warning(
-                                    "Failed to restore Gemini server-side tool part: %s",
-                                    e,
-                                    exc_info=True,
-                                )
-                        part = types.Part.from_function_call(
-                            name=function_name,
-                            args=json.loads(tool["function"]["arguments"]),
-                        )
-                        # Official Gemini often omits id (and we fall back to name).
-                        # Only emit a distinct id so strict proxies can pair history.
-                        if (
-                            tool_id
-                            and tool_id != function_name
-                            and part.function_call is not None
-                        ):
-                            part.function_call.id = tool_id
-                        # we should set thought_signature back to part if exists
-                        # for more info about thought_signature, see:
-                        # https://ai.google.dev/gemini-api/docs/thought-signatures
-                        ts_bs64 = google_extra.get("thought_signature")
-                        if ts_bs64:
-                            part.thought_signature = base64.b64decode(ts_bs64)
-                        tool_parts.append(part)
+                for tool in message.get("tool_calls") or []:
+                    extra_content = tool.get("extra_content") or {}
+                    google_extra = extra_content.get("google") or {}
+                    function_name = tool["function"]["name"]
+                    tool_id = tool.get("id")
+                    if tool_id:
+                        tool_call_names[tool_id] = function_name
+                    # Replay server-side tool parts unchanged (with their thought signatures).
+                    for server_side_part in google_extra.get("server_parts") or []:
+                        try:
+                            tool_parts.append(
+                                types.Part.model_validate(server_side_part)
+                            )
+                        except Exception as e:
+                            logger.warning(
+                                "Failed to restore Gemini server-side tool part: %s",
+                                e,
+                                exc_info=True,
+                            )
+                    part = types.Part.from_function_call(
+                        name=function_name,
+                        args=json.loads(tool["function"]["arguments"]),
+                    )
+                    # Official Gemini often omits id (and we fall back to name).
+                    # Only emit a distinct id so strict proxies can pair history.
+                    if (
+                        tool_id
+                        and tool_id != function_name
+                        and part.function_call is not None
+                    ):
+                        part.function_call.id = tool_id
+                    # we should set thought_signature back to part if exists
+                    # for more info about thought_signature, see:
+                    # https://ai.google.dev/gemini-api/docs/thought-signatures
+                    ts_bs64 = google_extra.get("thought_signature")
+                    if ts_bs64:
+                        part.thought_signature = base64.b64decode(ts_bs64)
+                    tool_parts.append(part)
 
                 if isinstance(content, str) and content:
                     parts.append(types.Part.from_text(text=content))
@@ -693,16 +678,11 @@ class ProviderGoogleGenAI(Provider):
                 parts.extend(tool_parts)
 
                 if not parts:
-                    if skip_function_history and tool_calls:
-                        logger.warning(
-                            "Gemini cannot replay function calls with the enabled built-in "
-                            "tools. Use /reset to clear the conversation history."
-                        )
                     parts = [types.Part.from_text(text=" ")]
 
                 append_or_extend(gemini_contents, parts, types.ModelContent)
 
-            elif role == "tool" and not skip_function_history:
+            elif role == "tool":
                 tool_call_id = message.get("tool_call_id")
                 preceding_name = tool_call_names.pop(tool_call_id, None)
                 func_name = message.get("name") or preceding_name

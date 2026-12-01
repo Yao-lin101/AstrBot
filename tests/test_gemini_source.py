@@ -119,17 +119,22 @@ async def test_gemini_prepare_conversation_preserves_user_model_history():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("model", "supports_mixed_tools"),
-    [("models/gemini-3.7-flash", True), ("gemini-2.5-flash", False)],
+    ("model", "old_sdk"),
+    [
+        pytest.param("models/gemini-3.7-flash", False, id="mixed-tools"),
+        pytest.param("gemini-2.5-flash-lite", False, id="older-model"),
+        pytest.param("models/gemini-3.7-flash", True, id="older-sdk"),
+    ],
 )
-async def test_gemini_replays_function_history_with_supported_built_in_tools(
-    model, supports_mixed_tools
+async def test_gemini_replays_function_history_with_native_search(
+    model, old_sdk, monkeypatch
 ):
-    if (
-        supports_mixed_tools
-        and "include_server_side_tool_invocations" not in types.ToolConfig.model_fields
-    ):
-        pytest.skip("Installed google-genai SDK does not support mixed tools")
+    if old_sdk:
+        monkeypatch.delitem(
+            types.ToolConfig.model_fields,
+            "include_server_side_tool_invocations",
+            raising=False,
+        )
 
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
     provider.provider_config = {"gm_native_search": True}
@@ -168,15 +173,14 @@ async def test_gemini_replays_function_history_with_supported_built_in_tools(
     model_parts = contents[1].parts
     assert model_parts is not None
     assert model_parts[0].text == "Checking"
-    if supports_mixed_tools:
-        assert model_parts[0].thought_signature is None
-        assert model_parts[1] == server_part
-        assert model_parts[2].function_call.name == "verify"
-        assert contents[2].parts[0].function_response.name == "verify"
-    else:
-        assert len(contents) == 2
-        assert len(model_parts) == 1
-        assert model_parts[0].thought_signature == b"sig"
+    assert model_parts[0].thought_signature is None
+    assert model_parts[1] == server_part
+    call = model_parts[2].function_call
+    assert (call.name, call.id) == ("verify", "call-1")
+
+    response = contents[2].parts[0].function_response
+    assert (response.name, response.id) == ("verify", "call-1")
+    assert response.response["content"] == "ok"
 
 
 @pytest.mark.asyncio
