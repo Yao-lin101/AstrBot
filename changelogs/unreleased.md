@@ -24,6 +24,11 @@
 - WebUI 排队的提示条现在会按时自动关闭：前一条提示显示期间到达的提示不再一直停留到手动关闭。
 - WebUI: a toast that is queued while another is shown now closes after its timeout instead of staying until closed by hand.
 
+### ChatUI right panels / ChatUI 右侧面板
+
+- ChatUI 右侧面板之间切换时只显示一个面板，不再出现离开和进入的两个面板并排；单独关闭面板仍有滑出动画。顶栏的面板按钮在面板打开时保持高亮。没有插件提供可选视图时，工作台不显示「＋」（视图列表加载失败时仍显示，以便重试）。
+- ChatUI shows one right panel at a time while switching between them, instead of the leaving and entering panels side by side; closing a panel on its own still slides it out. A top bar panel button stays highlighted while its panel is open. The workbench hides **+** while no plugin offers a view (it stays if the view list fails to load, so you can retry).
+
 ### ChatUI history / ChatUI 历史记录
 
 - 一轮回复只保存为一条历史记录：流式分段、工具调用和按钮卡片都更新同一条记录，刷新后不再拆成多个气泡（SSE 与 WebSocket 相同）。已拆开的旧记录不会合并。
@@ -82,6 +87,13 @@
 
 - 已安装插件列表：检测到有新版本的插件自动排在列表最前面，其余插件保持原有顺序；用户置顶的插件仍按置顶顺序排在更新分组之后。
 - Installed plugins: entries with an available update are listed first, followed by user-pinned plugins in their pinned order and the remaining plugins in their original order.
+
+### Plugin load failures / 插件加载失败
+
+- 加载失败的插件也会在「已安装」中显示卡片，支持从插件源直接更新。新版本加载失败时会恢复原插件文件。
+- Plugins that fail to load have cards under **Installed** and can be updated from their plugin source. If the new version fails to load, the previous plugin files are restored.
+- `GET /api/v1/plugins` 返回已安装的失败插件，每条记录通过 `failed` 标识是否加载失败。
+- `GET /api/v1/plugins` includes failed installations. The `failed` field indicates whether each plugin failed to load.
 
 ### First-run onboarding / 首次使用引导
 
